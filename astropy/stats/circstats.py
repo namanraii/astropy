@@ -82,6 +82,27 @@ def _length(
     return np.hypot(S, C)
 
 
+def _one_minus_length(
+    data: NDArray | Quantity,
+    axis: int | None = None,
+    weights: NDArray | None = None,
+) -> NDArray | Quantity:
+    # Utility function for computing 1 - R, where R is the sample length.
+    # Computing 1.0 - _length() cancels catastrophically for concentrated
+    # data. As R is the mean of cos(data - mean angle), 1 - R is the mean of
+    # 2 * sin((data - mean angle) / 2)**2, which keeps full precision.
+    theta = _angle(data, 1.0, 0.0, axis, weights)
+    if axis is not None:
+        theta = np.expand_dims(theta, axis)
+    if weights is None:
+        weights = np.ones((1,))
+    weights = np.broadcast_to(weights, data.shape)
+
+    return np.sum(weights * 2.0 * np.sin((data - theta) / 2.0) ** 2, axis) / np.sum(
+        weights, axis
+    )
+
+
 def circmean(
     data: NDArray | Quantity,
     axis: int | None = None,
@@ -184,7 +205,7 @@ def circvar(
     ``scipy.stats.cirvar`` uses a definition consistent with this
     implementation.
     """
-    return 1.0 - _length(data, 1.0, 0.0, axis, weights)
+    return _one_minus_length(data, axis, weights)
 
 
 def circstd(
@@ -265,9 +286,9 @@ def circstd(
         raise ValueError("method should be either 'angular' or 'circular'")
 
     if method == "angular":
-        return np.sqrt(2.0 * (1.0 - _length(data, 1.0, 0.0, axis, weights)))
+        return np.sqrt(2.0 * _one_minus_length(data, axis, weights))
     else:
-        return np.sqrt(-2.0 * np.log(_length(data, 1.0, 0.0, axis, weights)))
+        return np.sqrt(-2.0 * np.log1p(-_one_minus_length(data, axis, weights)))
 
 
 def circmoment(
@@ -546,18 +567,23 @@ def vtest(
     return p_value
 
 
-def _A1inv(x: NDArray | Quantity) -> NDArray | Quantity:
+def _A1inv(
+    x: NDArray | Quantity, one_minus_x: NDArray | Quantity | None = None
+) -> NDArray | Quantity:
     # Approximation for _A1inv(x) according R Package 'CircStats'
     # See http://www.scienceasia.org/2012.38.n1/scias38_118.pdf, equation (4)
+    # Passing an accurate 1 - x avoids cancellation for x close to 1.
+    if one_minus_x is None:
+        one_minus_x = 1.0 - x
 
     kappa1 = np.where(
         np.logical_and(0 <= x, x < 0.53), 2.0 * x + x * x * x + (5.0 * x**5) / 6.0, 0
     )
     kappa2 = np.where(
-        np.logical_and(0.53 <= x, x < 0.85), -0.4 + 1.39 * x + 0.43 / (1.0 - x), 0
+        np.logical_and(0.53 <= x, x < 0.85), -0.4 + 1.39 * x + 0.43 / one_minus_x, 0
     )
     kappa3 = np.where(
-        np.logical_or(x < 0, 0.85 <= x), 1.0 / (x * x * x - 4.0 * x * x + 3.0 * x), 0
+        np.logical_or(x < 0, 0.85 <= x), 1.0 / (x * one_minus_x * (3.0 - x)), 0
     )
 
     return kappa1 + kappa2 + kappa3
@@ -610,5 +636,6 @@ def vonmisesmle(
     """
     mu = circmean(data, axis=axis, weights=weights)
 
-    kappa = _A1inv(_length(data, p=1.0, phi=0.0, axis=axis, weights=weights))
+    one_minus_R = _one_minus_length(data, axis=axis, weights=weights)
+    kappa = _A1inv(1.0 - one_minus_R, one_minus_R)
     return mu, kappa

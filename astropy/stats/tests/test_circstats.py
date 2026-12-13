@@ -8,6 +8,7 @@ from astropy.stats.circstats import (
     circcorrcoef,
     circmean,
     circmoment,
+    circstd,
     circvar,
     rayleightest,
     vonmisesmle,
@@ -52,6 +53,25 @@ def test_circvar():
     data = np.array([51, 67, 40, 109, 31, 358]) * u.deg
     answer = 0.1635635
     assert_allclose(answer, circvar(data), atol=1e-4)
+
+
+def test_circvar_circstd_concentrated_sample():
+    # Regression test for #21088: 1 - R lost all precision for samples
+    # concentrated within ~1e-8 rad, so circvar and circstd returned 0 or
+    # values far from the truth, and vonmisesmle returned kappa=inf.
+    data = np.array([1.0, 1.0 + 1e-8, 1.0 - 1e-8])
+    var = np.mean(2.0 * np.sin((data - 1.0) / 2.0) ** 2)
+    assert_allclose(circvar(data), var, rtol=1e-6)
+    assert_allclose(circstd(data), np.sqrt(2.0 * var), rtol=1e-6)
+    assert_allclose(
+        circstd(data, method="circular"), np.sqrt(-2.0 * np.log1p(-var)), rtol=1e-6
+    )
+    _, kappa = vonmisesmle(data)
+    assert_allclose(kappa, 1.0 / ((1.0 - var) * var * (2.0 + var)), rtol=1e-6)
+
+    # same along an axis, with the mean direction differing per row
+    data2 = np.stack([data, data + 2.0])
+    assert_allclose(circvar(data2, axis=1), [var, var], rtol=1e-6)
 
 
 def test_circmoment():
